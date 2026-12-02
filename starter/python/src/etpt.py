@@ -55,10 +55,19 @@ def checksum(data):
 
 
 def encode(flags, seq, ack, payload=b""):
-    """Return one complete segment: the 16-byte header (CHECKSUM computed over the
-    header with CHECKSUM zero, plus the payload) followed by the payload."""
-    # TODO
-    raise NotImplementedError
+    if len(payload) > MAX_PAYLOAD:
+        raise ValueError("payload exceeds maximum size")
+
+    # create the header where the checksum (the second 0 in he header variable below) is 0
+    header = HEADER.pack(VERSION, flags, 0, seq, ack, len(payload), 0)
+
+    # Calculate the checksum
+    check = checksum(header + payload)
+
+    # Rebuild the header with the new checksum
+    header = HEADER.pack(VERSION, flags, 0, seq, ack, len(payload), check)
+
+    return header + payload
 
 
 class Invalid(Exception):

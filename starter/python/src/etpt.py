@@ -80,7 +80,6 @@ class Invalid(Exception):
 
 def decode(datagram):
 
-    def decode(datagram):
     # Checks for complete header
     if len(datagram) < HEADER_SIZE:
         raise Invalid("short")

@@ -25,6 +25,35 @@ import etpt            # noqa: F401
 
 _WINDOW = 8
 
+class Connection:
+    def __init__(self, sock, peer):
+        self.sock = sock
+        self.peer = peer
+        self.window = _WINDOW
+
+        #Tracking sequence
+        self.send_base = 0
+        self.next_seq = 0
+        self.expected_seq = 0
+
+        #send/recieve buffers
+        self.unacked = {}
+        self.recv_buffer = bytearray()
+
+        #retransimittion times
+        self.srtt = None
+        self.rttvar = None
+        self.rto = etpt.INIT_RTO
+        self.retries = 0
+        self.last_received = time.monotonic()
+
+        #connection state
+        self.peer_fun = False
+        self.fin_acked = False
+        self.closed = False
+
+        #counter
+        self.counters = {"segments_sent": 0, "retransmissions": 0, "timeouts": 0, "acks_sent": 0, "rtt_samples": 0, "segments_received": 0, "duplicates": 0, "out_of_order": 0, "checksum_failures": 0, "invalid": 0}
 
 class ConnectionClosed(Exception):
     """The peer's FIN arrived. `clean` is True when it arrived before any byte
@@ -40,6 +69,31 @@ class TransportError(ConnectionError):
     received for IDLE_TIMEOUT."""
 
 
+def _update_rto(conn, sample):
+    if conn.srtt is None:
+        conn.srtt = sample
+        conn.rttvar = sample / 2
+    else:
+        conn.rttvar = (
+            (1 - etpt.BETA) * conn.rttvar
+            + etpt.BETA * abs(conn.srtt - sample)
+        )
+
+        conn.srtt = (
+            (1 - etpt.ALPHA) * conn.srtt
+            + etpt.ALPHA * sample
+        )
+
+    conn.rto = conn.srtt + etpt.K * conn.rttvar
+
+    conn.rto = max(
+        etpt.MIN_RTO,
+        min(etpt.MAX_RTO, conn.rto)
+    )
+
+    conn.counters["rtt_samples"] += 1
+
+
 def set_window(w):
     """The sender's window, in segments (1..1024). Called before connect."""
     global _WINDOW
@@ -49,9 +103,15 @@ def set_window(w):
 
 
 def listen(addr, port):
-    """Bind a UDP socket on addr:port; return a listener."""
-    # TODO
-    raise NotImplementedError
+    listener = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+
+    try:
+        listener.bind((addr, port))
+    except OSError:
+        listener.close()
+        raise
+
+    return listener
 
 
 def accept(listener):
@@ -87,9 +147,14 @@ def close(conn):
 
 
 def stats(conn):
-    """Return a dict with the counters of Specification Section 10:
-    segments_sent, retransmissions, timeouts, acks_sent, rtt_samples,
-    segments_received, duplicates, out_of_order, checksum_failures, invalid,
-    srtt_ms, rto_ms."""
-    # TODO
-    raise NotImplementedError
+    result = conn.counters.copy()
+
+    result["srtt_ms"] = (
+        conn.srtt * 1000
+        if conn.srtt is not done
+        else 0
+        )
+
+    result["rto_ms"] = conn.rto * 1000
+
+    return result

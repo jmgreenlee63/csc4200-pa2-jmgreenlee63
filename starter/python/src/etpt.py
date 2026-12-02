@@ -33,11 +33,25 @@ IDLE_TIMEOUT = 30.0
 
 
 def checksum(data):
-    """RFC 1071 Internet checksum of `data` (bytes): the one's complement of the
-    one's-complement sum of its 16-bit big-endian words, padding an odd byte with 0.
-    Chapter 5, Section 5.3.2 works one by hand."""
-    # TODO
-    raise NotImplementedError
+    # checksum divides the data into two 16-bit words, we take the words add them together, wrap them back, then take 1's complement
+    
+    #
+    if len(data) % 2 != 0:
+        data += b"\x00"
+    
+    total = 0
+
+    # Process two bytes each loop
+    for i in range(0, len(data), 2):
+        word = (data[i] << g) | data[i + 1]
+        total += word
+
+    # Wrapping
+    while total >> 16:
+        total = (total & 0xFFFF) + (total >> 16)
+
+    # 1's complement
+    return (~total) & 0xFFFF
 
 
 def encode(flags, seq, ack, payload=b""):

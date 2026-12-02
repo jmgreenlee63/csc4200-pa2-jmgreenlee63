@@ -33,9 +33,8 @@ IDLE_TIMEOUT = 30.0
 
 
 def checksum(data):
+
     # checksum divides the data into two 16-bit words, we take the words add them together, wrap them back, then take 1's complement
-    
-    #
     if len(data) % 2 != 0:
         data += b"\x00"
     
@@ -55,6 +54,7 @@ def checksum(data):
 
 
 def encode(flags, seq, ack, payload=b""):
+
     if len(payload) > MAX_PAYLOAD:
         raise ValueError("payload exceeds maximum size")
 
@@ -79,8 +79,42 @@ class Invalid(Exception):
 
 
 def decode(datagram):
-    """Return (flags, seq, ack, payload) for a valid segment. Otherwise raise
-    Invalid with the reason, applying the checks of Specification Section 6.1
-    in that order."""
-    # TODO
-    raise NotImplementedError
+
+    def decode(datagram):
+    # Checks for complete header
+    if len(datagram) < HEADER_SIZE:
+        raise Invalid("short")
+
+    # Verify the checksum
+    if checksum(datagram) != 0:
+        raise Invalid("checksum")
+
+    # Extract the header parts
+    version, flags, reserved, seq, ack, length, check = (
+        HEADER.unpack(datagram[:HEADER_SIZE])
+    )
+
+    # Extract the payload
+    payload = datagram[HEADER_SIZE:]
+
+    # Validate first part of header
+    if version != VERSION:
+        raise Invalid("header")
+
+    # Reserved bits must be zero
+    if reserved != 0:
+        raise Invalid("header")
+
+    # Check for unsupported flag bits
+    if flags & ~(SYN | ACK | FIN):
+        raise Invalid("header")
+
+    # Check the maximum payload size
+    if length > MAX_PAYLOAD:
+        raise Invalid("header")
+
+    # Check that the announced length matches the payload
+    if length != len(payload):
+        raise Invalid("header")
+
+    return flags, seq, ack, payload

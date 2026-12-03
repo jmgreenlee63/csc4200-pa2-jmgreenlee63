@@ -68,7 +68,7 @@ class TransportError(ConnectionError):
     """The peer stopped responding: MAX_RETRIES timeouts in a row, or nothing
     received for IDLE_TIMEOUT."""
 
-
+# Helper functions below:
 def _update_rto(conn, sample):
     if conn.srtt is None:
         conn.srtt = sample
@@ -93,7 +93,50 @@ def _update_rto(conn, sample):
 
     conn.counters["rtt_samples"] += 1
 
+def _send_segment(conn, flags, seq, ack, payload=b"",
+                  retransmission=False):
 
+    segment = etpt.encode(flags, seq, ack, payload)
+
+    conn.sock.sendto(segment, conn.peer)
+
+    conn.counters["segments_sent"] += 1
+
+    if flags & etpt.ACK:
+        conn.counters["acks_sent"] += 1
+
+    if retransmission:
+        conn.counters["retransmissions"] += 1
+    
+def _decode_segment(conn, datagram):
+    try:
+        segment = etpt.decode(datagram)
+
+    except etpt.Invalid as e:
+        if e.reason == "checksum":
+            conn.counters["checksum_failures"] += 1
+        else:
+            conn.counters["invalid"] += 1
+
+        return None
+
+    conn.counters["segments_received"] += 1
+    conn.last_received = time.monotonic()
+
+    return segment
+
+def _send_ack(conn):
+    _send_segment(
+        conn,
+        etpt.ACK,
+        conn.next_seq,
+        conn.expected_seq
+    )
+
+
+
+
+# back to the original content of the transport_etpt.py file:
 def set_window(w):
     """The sender's window, in segments (1..1024). Called before connect."""
     global _WINDOW
@@ -115,16 +158,154 @@ def listen(addr, port):
 
 
 def accept(listener):
-    """Wait for a SYN, acknowledge it, and return (conn, peer_address)."""
-    # TODO
-    raise NotImplementedError
+    """Wait for a SYN and establish a connection."""
+
+    conn = Connection(listener, None)
+
+    deadline = time.monotonic() + etpt.IDLE_TIMEOUT
+
+    while True:
+
+        remaining = deadline - time.monotonic()
+
+        if remaining <= 0:
+            listener.close()
+            raise TransportError("waiting for SYN timed out")
+
+        listener.settimeout(remaining)
+
+        try:
+            datagram, peer = listener.recvfrom(65535)
+
+        except socket.timeout:
+            listener.close()
+            raise TransportError("waiting for SYN timed out")
+
+        segment = _decode_segment(conn, datagram)
+
+        if segment is None:
+            continue
+
+        flags, seq, ack, payload = segment
+
+        # Wait for a valid initial SYN.
+        if (
+            flags != etpt.SYN
+            or seq != 0
+            or ack != 0
+            or payload
+        ):
+            continue
+
+        # Establish the connection.
+        conn.peer = peer
+
+        conn.send_base = 1
+        conn.next_seq = 1
+        conn.expected_seq = 1
+
+        conn.last_received = time.monotonic()
+
+        # Acknowledge the SYN.
+        _send_ack(conn)
+
+        return conn, peer
 
 
 def connect(host, port):
-    """Send a SYN until it is acknowledged; return conn. Raise TransportError if
-    the peer never answers."""
-    # TODO
-    raise NotImplementedError
+    """Establish an ETP-T connection with the receiver."""
+
+    sock = socket.socket(
+        socket.AF_INET,
+        socket.SOCK_DGRAM
+    )
+
+    try:
+        peer = (socket.gethostbyname(host), port)
+
+        conn = Connection(sock, peer)
+
+        for attempt in range(etpt.MAX_RETRIES + 1):
+
+            sent_at = time.monotonic()
+
+            # Send SYN with sequence number 0.
+            _send_segment(
+                conn,
+                etpt.SYN,
+                0,
+                0,
+                retransmission=(attempt > 0)
+            )
+
+            deadline = sent_at + conn.rto
+
+            while True:
+
+                remaining = deadline - time.monotonic()
+
+                if remaining <= 0:
+                    break
+
+                sock.settimeout(remaining)
+
+                try:
+                    datagram, address = sock.recvfrom(65535)
+
+                except socket.timeout:
+                    break
+
+                # Ignore datagrams from other peers.
+                if address != conn.peer:
+                    continue
+
+                segment = _decode_segment(conn, datagram)
+
+                if segment is None:
+                    continue
+
+                flags, seq, ack, payload = segment
+
+                # Check for the expected handshake ACK.
+                if (
+                    flags == etpt.ACK
+                    and ack == 1
+                    and not payload
+                ):
+
+                    # Karn's rule: only sample the RTT
+                    # if the SYN was never retransmitted.
+                    if attempt == 0:
+                        sample = time.monotonic() - sent_at
+                        _update_rto(conn, sample)
+
+                    conn.send_base = 1
+                    conn.next_seq = 1
+                    conn.expected_seq = 1
+
+                    conn.retries = 0
+                    conn.last_received = time.monotonic()
+
+                    return conn
+
+            # The retransmission timer expired.
+            conn.counters["timeouts"] += 1
+
+            conn.retries += 1
+
+            # Exponential backoff.
+            conn.rto = min(
+                etpt.MAX_RTO,
+                conn.rto * 2
+            )
+
+        raise TransportError(
+            "receiver did not acknowledge SYN"
+        )
+
+    except Exception:
+        sock.close()
+        raise
 
 
 def send_all(conn, data):

@@ -42,7 +42,7 @@ def checksum(data):
 
     # Process two bytes each loop
     for i in range(0, len(data), 2):
-        word = (data[i] << g) | data[i + 1]
+        word = (data[i] << 8) | data[i + 1]
         total += word
 
     # Wrapping
@@ -79,8 +79,6 @@ class Invalid(Exception):
 
 
 def decode(datagram):
-
-    def decode(datagram):
     # Checks for complete header
     if len(datagram) < HEADER_SIZE:
         raise Invalid("short")

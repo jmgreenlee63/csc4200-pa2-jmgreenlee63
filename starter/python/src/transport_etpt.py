@@ -74,10 +74,13 @@ def _update_rto(conn, sample):
     if conn.srtt is None:
         conn.srtt = sample
         conn.rttvar = sample / 2
-    else:
-        conn.rttvar = ((1 - etpt.BETA) * conn.rttvar + etpt.BETA * abs(conn.srtt - sample))
 
-        conn.srtt = ((1 - etpt.ALPHA) * conn.srtt + etpt.ALPHA * sample)
+    else:
+        old_srtt = conn.srtt
+
+        conn.rttvar = ((1 - etpt.BETA) * conn.rttvar + etpt.BETA * abs(old_srtt - sample))
+
+        conn.srtt = ((1 - etpt.ALPHA) * old_srtt + etpt.ALPHA * sample)
 
     conn.rto = conn.srtt + etpt.K * conn.rttvar
 
@@ -121,36 +124,45 @@ def _send_ack(conn):
     _send_segment(conn, etpt.ACK, conn.next_seq, conn.expected_seq)
 
 def _handle_ack(conn, ack):
-    # Ignore duplicate or impossible acknowledgments.
+    # Ignore duplicate or invalid ACKs.
     if ack <= conn.send_base or ack > conn.next_seq:
         return
 
     now = time.monotonic()
-    sample = None
 
-    # Remove every segment covered by the ACK.
+    acknowledged = []
+
+    # Collect all newly acknowledged segments.
     for seq in list(conn.unacked):
         if seq < ack:
             entry = conn.unacked.pop(seq)
-
-            # Karn's rule: do not sample retransmitted segments.
-            if not entry["retransmitted"]:
-                sample = now - entry["sent_at"]
+            acknowledged.append(entry)
 
             if entry["flags"] & etpt.FIN:
                 conn.fin_acked = True
 
-    # Update RTT using an eligible acknowledged segment.
-    if sample is not None:
-        _update_rto(conn, sample)
+    # Karn's rule: avoid ambiguous cumulative ACK samples.
+    if acknowledged:
+        retransmitted = any(
+            entry["retransmitted"]
+            for entry in acknowledged
+        )
 
-    # Advance the window.
+        if not retransmitted:
+            entry = acknowledged[-1]
+
+            sample = now - entry["sent_at"]
+
+            if sample > 0:
+                _update_rto(conn, sample)
+
+    # Advance the sending window.
     conn.send_base = ack
 
-    # Forward progress resets consecutive timeout count.
+    # Reset consecutive timeout count.
     conn.retries = 0
 
-    # Restart the timer for the remaining outstanding segments.
+    # Restart the retransmission timer.
     if conn.unacked:
         conn.timer_started = now
     else:

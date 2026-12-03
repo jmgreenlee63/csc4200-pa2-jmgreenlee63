@@ -70,10 +70,12 @@ class TransportError(ConnectionError):
     received for IDLE_TIMEOUT."""
 
 # Helper functions below:
-def _update_rto(conn, sample):
+
+#Calculates the retransmission timeout based on teh round-trip time
+def update_rto(conn, sample):
     if conn.srtt is None:
-        conn.srtt = sample
-        conn.rttvar = sample / 2
+        conn.srtt = sample          #smoothed round-trip
+        conn.rttvar = sample / 2    #estimated variation
 
     else:
         old_srtt = conn.srtt
@@ -88,11 +90,13 @@ def _update_rto(conn, sample):
 
     conn.counters["rtt_samples"] += 1
 
-def _send_segment(conn, flags, seq, ack, payload=b"",
-                  retransmission=False):
+#constructs/transmits the etp-t seg over the UDP socket
+def send_seg(conn, flags, seq, ack, payload=b"", retransmission=False):
 
+    #encodes the segment here :D
     segment = etpt.encode(flags, seq, ack, payload)
 
+    #transmits segment here ;D
     conn.sock.sendto(segment, conn.peer)
 
     conn.counters["segments_sent"] += 1
@@ -103,28 +107,35 @@ def _send_segment(conn, flags, seq, ack, payload=b"",
     if retransmission:
         conn.counters["retransmissions"] += 1
     
-def _decode_segment(conn, datagram):
+
+#decodes and records stats for received etp-t segments :3
+def decode_seg(conn, datagram):
+    #attempts to decode datagram
     try:
         segment = etpt.decode(datagram)
 
+    #if it cant it checks for what caused the error
     except etpt.Invalid as e:
         if e.reason == "checksum":
-            conn.counters["checksum_failures"] += 1
+            conn.counters["checksum_failures"] += 1 #important to track cause it might mean the data is being corrupted
         else:
             conn.counters["invalid"] += 1
 
         return None
 
+    #increments number of segments SUCCESSFULLY!!! received
     conn.counters["segments_received"] += 1
     conn.last_received = time.monotonic()
 
     return segment
 
-def _send_ack(conn):
-    _send_segment(conn, etpt.ACK, conn.next_seq, conn.expected_seq)
+#sends acknowledgement by receiving a connection object and constructs/send the acknowledgement
+def send_ack(conn):
+    send_seg(conn, etpt.ACK, conn.next_seq, conn.expected_seq)
 
-def _handle_ack(conn, ack):
-    # Ignore duplicate or invalid ACKs.
+#processes incoming acknowledgements and updates rto and rtt
+def handle_ack(conn, ack):
+    #ignores duplicates
     if ack <= conn.send_base or ack > conn.next_seq:
         return
 
@@ -132,7 +143,7 @@ def _handle_ack(conn, ack):
 
     acknowledged = []
 
-    # Collect all newly acknowledged segments.
+    #collects the unacknowledged segments into the array
     for seq in list(conn.unacked):
         if seq < ack:
             entry = conn.unacked.pop(seq)
@@ -141,7 +152,7 @@ def _handle_ack(conn, ack):
             if entry["flags"] & etpt.FIN:
                 conn.fin_acked = True
 
-    # Karn's rule: avoid ambiguous cumulative ACK samples.
+    #karn's algorithm 
     if acknowledged:
         retransmitted = any(
             entry["retransmitted"]
@@ -154,34 +165,35 @@ def _handle_ack(conn, ack):
             sample = now - entry["sent_at"]
 
             if sample > 0:
-                _update_rto(conn, sample)
+                update_rto(conn, sample)
 
-    # Advance the sending window.
+    #changes sending window to next number
     conn.send_base = ack
 
-    # Reset consecutive timeout count.
+    #resets consecutive timeouts
     conn.retries = 0
 
-    # Restart the retransmission timer.
+    #resets rto
     if conn.unacked:
         conn.timer_started = now
     else:
         conn.timer_started = None
 
-def _handle_segment(conn, segment):
+#processes valid eto-t segments and figures out how the Connection should respond
+def handle_seg(conn, segment):
     flags, seq, ack, payload = segment
 
-    # Handle acknowledgments.
+    #acknowledgements here :D
     if flags & etpt.ACK:
-        _handle_ack(conn, ack)
+        handle_ack(conn, ack)
 
-    # Handle a repeated SYN.
+    #checks for repeat SYN's
     if flags & etpt.SYN:
         conn.counters["duplicates"] += 1
-        _send_ack(conn)
+        send_ack(conn)
         return
 
-    # Pure ACKs do not consume sequence numbers.
+    #pure acknowledgements do not use sequence numbers and should not be acknowledges (or else infinite loop)
     if not payload and not (flags & etpt.FIN):
         return
 
@@ -189,11 +201,11 @@ def _handle_segment(conn, segment):
     if seq < conn.expected_seq:
         conn.counters["duplicates"] += 1
 
-    # Handle out-of-order segments.
+    #duplicate segments
     elif seq > conn.expected_seq:
         conn.counters["out_of_order"] += 1
 
-    # Handle the next expected segment.
+    #next expected segment
     elif not conn.peer_fin:
         if payload:
             conn.recv_buffer.extend(payload)
@@ -203,40 +215,49 @@ def _handle_segment(conn, segment):
         if flags & etpt.FIN:
             conn.peer_fin = True
 
-    # Acknowledge every valid data or FIN segment.
-    _send_ack(conn)
+    #actually sends the acknowledgement after all the testing
+    send_ack(conn)
 
-def _receive_one(conn, deadline):
+#receives and processes UDP datagram, if its not fast enough it give sup
+def receive(conn, deadline):
+    #sees how much time the processing of the datagram has been allowed
     remaining = deadline - time.monotonic()
 
+    #no time = gives up
     if remaining <= 0:
         return False
 
+    #tells the scoket how much time it has left in this world :)
     conn.sock.settimeout(remaining)
 
+    #receive the datagram
     try:
         datagram, address = conn.sock.recvfrom(65535)
 
     except socket.timeout:
         return False
 
-    # Ignore packets from other connections.
+    #any datagram from another endpoint we ignore, different from TCP
     if address != conn.peer:
         return True
 
-    segment = _decode_segment(conn, datagram)
+    #decoding and validation time
+    segment = decode_seg(conn, datagram)
 
+    #process the segment
     if segment is not None:
-        _handle_segment(conn, segment)
+        handle_seg(conn, segment)
 
     return True
 
-def _queue_segment(conn, flags, payload=b""):
+#transmits new segements and store its information so it can be retransmitted (incase of like a timeout)
+def queue_seg(conn, flags, payload=b""):
     seq = conn.next_seq
     sent_at = time.monotonic()
 
-    _send_segment(conn, flags, seq, conn.expected_seq, payload)
+    send_seg(conn, flags, seq, conn.expected_seq, payload)
 
+    #if no acknowledgement, start rto time
     if not conn.unacked:
         conn.timer_started = sent_at
 
@@ -244,7 +265,8 @@ def _queue_segment(conn, flags, payload=b""):
 
     conn.next_seq += 1
 
-def _handle_timeout(conn):
+#handles the timeouts
+def handle_tout(conn):
     conn.counters["timeouts"] += 1
 
     if conn.retries >= etpt.MAX_RETRIES:
@@ -252,21 +274,23 @@ def _handle_timeout(conn):
 
     conn.retries += 1
 
-    # Double the retransmission timeout.
+    #uses exponential backoff by doubling rto time, basically just making the time between attempting retransmission bigger
     conn.rto = min(etpt.MAX_RTO, conn.rto * 2)
 
-    # Go-Back-N: retransmit all outstanding segments.
+    #retransmit outstanding segments
     for seq, entry in conn.unacked.items():
-        _send_segment(conn, entry["flags"], seq, conn.expected_seq, entry["payload"], retransmission=True)
+        send_seg(conn, entry["flags"], seq, conn.expected_seq, entry["payload"], retransmission=True)
 
         entry["retransmitted"] = True
         entry["sent_at"] = time.monotonic()
 
     conn.timer_started = time.monotonic()
 
-def _process_event(conn, deadline=None):
+#coordinates traffic, rto, and connection problems :DDD
+def process_events(conn, deadline=None):
     now = time.monotonic()
 
+    #figures out when a connection is determined as inactive
     idle_deadline = (conn.last_received + etpt.IDLE_TIMEOUT)
 
     if now >= idle_deadline:
@@ -280,19 +304,20 @@ def _process_event(conn, deadline=None):
     if conn.unacked:
         retransmit_at = conn.timer_started + conn.rto
 
+        #sees if rto is necessary
         if now >= retransmit_at:
-            _handle_timeout(conn)
+            handle_tout(conn)
             return
 
         wait_until = min(wait_until, retransmit_at)
 
-    _receive_one(conn, wait_until)
+    receive(conn, wait_until)
 
     now = time.monotonic()
 
     if conn.unacked:
         if now >= conn.timer_started + conn.rto:
-            _handle_timeout(conn)
+            handle_tout(conn)
 
 
 # back to the original content of the transport_etpt.py file:
@@ -304,9 +329,12 @@ def set_window(w):
     _WINDOW = int(w)
 
 
+#creates the UDP socket on a IP address so receiver can get connection requests
 def listen(addr, port):
+    #creates the UDP socket
     listener = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
 
+    #binds the socket, if it cannot it closes the socket
     try:
         listener.bind((addr, port))
     except OSError:
@@ -315,24 +343,26 @@ def listen(addr, port):
 
     return listener
 
-
+#waits for SYN segment, then makes a connection with ept-t between sender/receiver
 def accept(listener):
-    """Wait for a SYN and establish a connection."""
-
     conn = Connection(listener, None)
 
     deadline = time.monotonic() + etpt.IDLE_TIMEOUT
 
+    #wait for the SYN
     while True:
 
+        #determines how long we wait
         remaining = deadline - time.monotonic()
 
+        #gives up on waiting if it takes too long
         if remaining <= 0:
             listener.close()
             raise TransportError("waiting for SYN timed out")
 
         listener.settimeout(remaining)
 
+        #we received the datagram :), now we decode it
         try:
             datagram, peer = listener.recvfrom(65535)
 
@@ -340,23 +370,18 @@ def accept(listener):
             listener.close()
             raise TransportError("waiting for SYN timed out")
 
-        segment = _decode_segment(conn, datagram)
+        segment = decode_seg(conn, datagram)
 
         if segment is None:
             continue
 
         flags, seq, ack, payload = segment
 
-        # Wait for a valid initial SYN.
-        if (
-            flags != etpt.SYN
-            or seq != 0
-            or ack != 0
-            or payload
-        ):
+        #wait for initial SYN
+        if (flags != etpt.SYN or seq != 0 or ack != 0 or payload):
             continue
 
-        # Establish the connection.
+        #establishing a connection
         conn.peer = peer
 
         conn.send_base = 1
@@ -365,19 +390,16 @@ def accept(listener):
 
         conn.last_received = time.monotonic()
 
-        # Acknowledge the SYN.
-        _send_ack(conn)
+        #acknowledge the SYN
+        send_ack(conn)
 
+        #we done here
         return conn, peer
 
-
+#establish a etp-t connection on senders end, and waits for an acknowledgement
 def connect(host, port):
-    """Establish an ETP-T connection with the receiver."""
-
-    sock = socket.socket(
-        socket.AF_INET,
-        socket.SOCK_DGRAM
-    )
+    #create a UDP socket (seems familiar tbh)
+     sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
 
     try:
         peer = (socket.gethostbyname(host), port)
@@ -388,8 +410,8 @@ def connect(host, port):
 
             sent_at = time.monotonic()
 
-            # Send SYN with sequence number 0.
-            _send_segment(conn, etpt.SYN, 0, 0, retransmission=(attempt > 0))
+            #sends a SYN segment with number 0
+            send_seg(conn, etpt.SYN, 0, 0, retransmission=(attempt > 0))
 
             deadline = sent_at + conn.rto
 
@@ -408,29 +430,23 @@ def connect(host, port):
                 except socket.timeout:
                     break
 
-                # Ignore datagrams from other peers.
+                #ignores peers again, unlike TCP
                 if address != conn.peer:
                     continue
 
-                segment = _decode_segment(conn, datagram)
+                segment = decode_seg(conn, datagram)
 
                 if segment is None:
                     continue
 
                 flags, seq, ack, payload = segment
 
-                # Check for the expected handshake ACK.
-                if (
-                    flags == etpt.ACK
-                    and ack == 1
-                    and not payload
-                ):
+                #checks for expected acknowledgement
+                if (flags == etpt.ACK and ack == 1 and not payload):
 
-                    # Karn's rule: only sample the RTT
-                    # if the SYN was never retransmitted.
                     if attempt == 0:
                         sample = time.monotonic() - sent_at
-                        _update_rto(conn, sample)
+                        update_rto(conn, sample)
 
                     conn.send_base = 1
                     conn.next_seq = 1
@@ -441,24 +457,24 @@ def connect(host, port):
 
                     return conn
 
-            # The retransmission timer expired.
+            #timers out, you're done pal
             conn.counters["timeouts"] += 1
 
             conn.retries += 1
 
-            # Exponential backoff.
+            #exponential backoff (also familiar lol)
             conn.rto = min(etpt.MAX_RTO, conn.rto * 2)
 
         raise TransportError("receiver did not acknowledge SYN")
 
+    #closes the socket on an error
     except Exception:
         sock.close()
         raise
 
-
+#transmits all of the app data to the receiver
 def send_all(conn, data):
-    """Return once every byte of data has been acknowledged."""
-
+    #if the connection is closed we can't do anything
     if conn.closed:
         raise TransportError("connection is closed")
 
@@ -466,25 +482,23 @@ def send_all(conn, data):
 
     while offset < len(data) or conn.unacked:
 
-        # Fill the sending window.
+        #sending window
         while (
             offset < len(data)
             and len(conn.unacked) < conn.window
         ):
             payload = data[offset:offset + etpt.MAX_PAYLOAD]
 
-            _queue_segment(conn, etpt.ACK, payload)
+            queue_seg(conn, etpt.ACK, payload)
 
             offset += len(payload)
 
-        # Process incoming ACKs or retransmission timers.
+        #process incoming acknowledgements
         if conn.unacked:
-            _process_event(conn)
+            process_events(conn)
 
-
+#receives exactly a number of bytes from establed etp-t connection
 def recv_exact(conn, n):
-    """Return exactly n bytes from the receive stream."""
-
     if n < 0:
         raise ValueError("negative receive length")
 
@@ -493,7 +507,7 @@ def recv_exact(conn, n):
 
     while len(conn.recv_buffer) < n:
 
-        # The peer closed before enough bytes arrived.
+        #peer closed too early before all the bytes came in
         if conn.peer_fin:
             clean = len(conn.recv_buffer) == 0
 
@@ -501,64 +515,67 @@ def recv_exact(conn, n):
 
             raise ConnectionClosed(clean=clean)
 
-        # Receive and process another segment.
-        _process_event(conn)
+        #process another segment
+        process_events(conn)
 
-    # Extract exactly the requested number of bytes.
+    #take out exactly a number of bytes
     result = bytes(conn.recv_buffer[:n])
 
-    # Preserve any remaining bytes for future calls.
+    #preserve bytes for calls later on
     del conn.recv_buffer[:n]
 
     return result
 
-
+#termiantes an existing etp-t connection while checking all the data has been acknowledged and both endpoints are done transmitting
 def close(conn):
-    """Reliably close the ETP-T connection."""
-
+    #don't need to terminate if the connection doesn't exist or is already closed
     if conn.closed:
         return
 
     try:
-        # Finish acknowledging any outstanding data.
+        #wrap up acknowledging unacknowledged segments
         while conn.unacked:
-            _process_event(conn)
+            process_events(conn)
 
-        # Send our FIN.
-        _queue_segment(conn, etpt.FIN | etpt.ACK)
+        #send out the FIN segment
+        queue_seg(conn, etpt.FIN | etpt.ACK)
 
-        # Wait until our FIN has been acknowledged.
+        #wait for FIN to be acknowledged
         while not conn.fin_acked:
-            _process_event(conn)
+            process_events(conn)
 
-        # Wait for the peer's FIN.
+        #wait for the peer's FIN
         deadline = (time.monotonic() + etpt.PEER_FIN_WAIT)
 
         while not conn.peer_fin:
             if time.monotonic() >= deadline:
                 raise TransportError("timed out waiting for peer FIN")
 
-            _process_event(conn, deadline)
+            process_events(conn, deadline)
 
-        # Linger to acknowledge retransmitted FINs.
+        #linger until everythings wrapped up
         linger_deadline = (time.monotonic() + etpt.LINGER)
 
         while time.monotonic() < linger_deadline:
-            _receive_one(conn, linger_deadline)
+            receive(conn, linger_deadline)
 
     finally:
         conn.closed = True
         conn.sock.close()
 
+#collects and returns performance stats of an etp-t connection
 def stats(conn):
+    #copy connection coutners
     result = conn.counters.copy()
 
+    #calculates srtt in ms
     result["srtt_ms"] = (
         conn.srtt * 1000
         if conn.srtt is not None
         else 0
         )
 
+    #calculates rto in ms
     result["rto_ms"] = conn.rto * 1000
 
     return result

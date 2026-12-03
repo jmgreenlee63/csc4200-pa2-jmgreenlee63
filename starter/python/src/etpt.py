@@ -34,22 +34,21 @@ IDLE_TIMEOUT = 30.0
 
 def checksum(data):
 
-    # checksum divides the data into two 16-bit words, we take the words add them together, wrap them back, then take 1's complement
+    #checksum divides the data into two 16-bit words, we take the words add them together, wrap them back, then take 1's complement
     if len(data) % 2 != 0:
         data += b"\x00"
     
     total = 0
 
-    # Process two bytes each loop
+    #process two bytes each loop
     for i in range(0, len(data), 2):
         word = (data[i] << 8) | data[i + 1]
         total += word
 
-    # Wrapping
     while total >> 16:
         total = (total & 0xFFFF) + (total >> 16)
 
-    # 1's complement
+    #1's complement
     return (~total) & 0xFFFF
 
 
@@ -58,13 +57,13 @@ def encode(flags, seq, ack, payload=b""):
     if len(payload) > MAX_PAYLOAD:
         raise ValueError("payload exceeds maximum size")
 
-    # create the header where the checksum (the second 0 in he header variable below) is 0
+    #create the header where the checksum (the second 0 in he header variable below) is 0
     header = HEADER.pack(VERSION, flags, 0, seq, ack, len(payload), 0)
 
-    # Calculate the checksum
+    #calculate the checksum
     check = checksum(header + payload)
 
-    # Rebuild the header with the new checksum
+    #rebuild the header with the new checksum
     header = HEADER.pack(VERSION, flags, 0, seq, ack, len(payload), check)
 
     return header + payload
@@ -79,37 +78,33 @@ class Invalid(Exception):
 
 
 def decode(datagram):
-    # Checks for complete header
+    #checks for complete header
     if len(datagram) < HEADER_SIZE:
         raise Invalid("short")
 
-    # Verify the checksum
+    #verify the checksum
     if checksum(datagram) != 0:
         raise Invalid("checksum")
 
-    # Extract the header parts
     version, flags, reserved, seq, ack, length, check = (HEADER.unpack(datagram[:HEADER_SIZE]))
 
-    # Extract the payload
     payload = datagram[HEADER_SIZE:]
 
-    # Validate first part of header
+
     if version != VERSION:
         raise Invalid("header")
 
-    # Reserved bits must be zero
+
     if reserved != 0:
         raise Invalid("header")
 
-    # Check for unsupported flag bits
+
     if flags & ~(SYN | ACK | FIN):
         raise Invalid("header")
 
-    # Check the maximum payload size
     if length > MAX_PAYLOAD:
         raise Invalid("header")
 
-    # Check that the announced length matches the payload
     if length != len(payload):
         raise Invalid("header")
 

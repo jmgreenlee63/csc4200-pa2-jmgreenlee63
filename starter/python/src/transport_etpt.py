@@ -399,7 +399,7 @@ def accept(listener):
 #establish a etp-t connection on senders end, and waits for an acknowledgement
 def connect(host, port):
     #create a UDP socket (seems familiar tbh)
-     sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+    sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
 
     try:
         peer = (socket.gethostbyname(host), port)

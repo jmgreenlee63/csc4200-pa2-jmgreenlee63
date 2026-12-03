@@ -46,9 +46,10 @@ class Connection:
         self.rto = etpt.INIT_RTO
         self.retries = 0
         self.last_received = time.monotonic()
+        self.timer_started = None
 
         #connection state
-        self.peer_fun = False
+        self.peer_fin = False
         self.fin_acked = False
         self.closed = False
 
@@ -74,22 +75,13 @@ def _update_rto(conn, sample):
         conn.srtt = sample
         conn.rttvar = sample / 2
     else:
-        conn.rttvar = (
-            (1 - etpt.BETA) * conn.rttvar
-            + etpt.BETA * abs(conn.srtt - sample)
-        )
+        conn.rttvar = ((1 - etpt.BETA) * conn.rttvar + etpt.BETA * abs(conn.srtt - sample))
 
-        conn.srtt = (
-            (1 - etpt.ALPHA) * conn.srtt
-            + etpt.ALPHA * sample
-        )
+        conn.srtt = ((1 - etpt.ALPHA) * conn.srtt + etpt.ALPHA * sample)
 
     conn.rto = conn.srtt + etpt.K * conn.rttvar
 
-    conn.rto = max(
-        etpt.MIN_RTO,
-        min(etpt.MAX_RTO, conn.rto)
-    )
+    conn.rto = max(etpt.MIN_RTO, min(etpt.MAX_RTO, conn.rto))
 
     conn.counters["rtt_samples"] += 1
 
@@ -126,14 +118,169 @@ def _decode_segment(conn, datagram):
     return segment
 
 def _send_ack(conn):
-    _send_segment(
-        conn,
-        etpt.ACK,
-        conn.next_seq,
-        conn.expected_seq
-    )
+    _send_segment(conn, etpt.ACK, conn.next_seq, conn.expected_seq)
 
+def _handle_ack(conn, ack):
+    # Ignore duplicate or impossible acknowledgments.
+    if ack <= conn.send_base or ack > conn.next_seq:
+        return
 
+    now = time.monotonic()
+    sample = None
+
+    # Remove every segment covered by the ACK.
+    for seq in list(conn.unacked):
+        if seq < ack:
+            entry = conn.unacked.pop(seq)
+
+            # Karn's rule: do not sample retransmitted segments.
+            if not entry["retransmitted"]:
+                sample = now - entry["sent_at"]
+
+            if entry["flags"] & etpt.FIN:
+                conn.fin_acked = True
+
+    # Update RTT using an eligible acknowledged segment.
+    if sample is not None:
+        _update_rto(conn, sample)
+
+    # Advance the window.
+    conn.send_base = ack
+
+    # Forward progress resets consecutive timeout count.
+    conn.retries = 0
+
+    # Restart the timer for the remaining outstanding segments.
+    if conn.unacked:
+        conn.timer_started = now
+    else:
+        conn.timer_started = None
+
+def _handle_segment(conn, segment):
+    flags, seq, ack, payload = segment
+
+    # Handle acknowledgments.
+    if flags & etpt.ACK:
+        _handle_ack(conn, ack)
+
+    # Handle a repeated SYN.
+    if flags & etpt.SYN:
+        conn.counters["duplicates"] += 1
+        _send_ack(conn)
+        return
+
+    # Pure ACKs do not consume sequence numbers.
+    if not payload and not (flags & etpt.FIN):
+        return
+
+    # Handle duplicate segments.
+    if seq < conn.expected_seq:
+        conn.counters["duplicates"] += 1
+
+    # Handle out-of-order segments.
+    elif seq > conn.expected_seq:
+        conn.counters["out_of_order"] += 1
+
+    # Handle the next expected segment.
+    elif not conn.peer_fin:
+        if payload:
+            conn.recv_buffer.extend(payload)
+
+        conn.expected_seq += 1
+
+        if flags & etpt.FIN:
+            conn.peer_fin = True
+
+    # Acknowledge every valid data or FIN segment.
+    _send_ack(conn)
+
+def _receive_one(conn, deadline):
+    remaining = deadline - time.monotonic()
+
+    if remaining <= 0:
+        return False
+
+    conn.sock.settimeout(remaining)
+
+    try:
+        datagram, address = conn.sock.recvfrom(65535)
+
+    except socket.timeout:
+        return False
+
+    # Ignore packets from other connections.
+    if address != conn.peer:
+        return True
+
+    segment = _decode_segment(conn, datagram)
+
+    if segment is not None:
+        _handle_segment(conn, segment)
+
+    return True
+
+def _queue_segment(conn, flags, payload=b""):
+    seq = conn.next_seq
+    sent_at = time.monotonic()
+
+    _send_segment(conn, flags, seq, conn.expected_seq, payload)
+
+    if not conn.unacked:
+        conn.timer_started = sent_at
+
+    conn.unacked[seq] = {"flags": flags, "payload": payload, "sent_at": sent_at, "retransmitted": False}
+
+    conn.next_seq += 1
+
+def _handle_timeout(conn):
+    conn.counters["timeouts"] += 1
+
+    if conn.retries >= etpt.MAX_RETRIES:
+        raise TransportError("maximum retries exceeded")
+
+    conn.retries += 1
+
+    # Double the retransmission timeout.
+    conn.rto = min(etpt.MAX_RTO, conn.rto * 2)
+
+    # Go-Back-N: retransmit all outstanding segments.
+    for seq, entry in conn.unacked.items():
+        _send_segment(conn, entry["flags"], seq, conn.expected_seq, entry["payload"], retransmission=True)
+
+        entry["retransmitted"] = True
+        entry["sent_at"] = time.monotonic()
+
+    conn.timer_started = time.monotonic()
+
+def _process_event(conn, deadline=None):
+    now = time.monotonic()
+
+    idle_deadline = (conn.last_received + etpt.IDLE_TIMEOUT)
+
+    if now >= idle_deadline:
+        raise TransportError("connection idle timeout")
+
+    wait_until = idle_deadline
+
+    if deadline is not None:
+        wait_until = min(wait_until, deadline)
+
+    if conn.unacked:
+        retransmit_at = conn.timer_started + conn.rto
+
+        if now >= retransmit_at:
+            _handle_timeout(conn)
+            return
+
+        wait_until = min(wait_until, retransmit_at)
+
+    _receive_one(conn, wait_until)
+
+    now = time.monotonic()
+
+    if conn.unacked:
+        if now >= conn.timer_started + conn.rto:
+            _handle_timeout(conn)
 
 
 # back to the original content of the transport_etpt.py file:
@@ -230,13 +377,7 @@ def connect(host, port):
             sent_at = time.monotonic()
 
             # Send SYN with sequence number 0.
-            _send_segment(
-                conn,
-                etpt.SYN,
-                0,
-                0,
-                retransmission=(attempt > 0)
-            )
+            _send_segment(conn, etpt.SYN, 0, 0, retransmission=(attempt > 0))
 
             deadline = sent_at + conn.rto
 
@@ -294,14 +435,9 @@ def connect(host, port):
             conn.retries += 1
 
             # Exponential backoff.
-            conn.rto = min(
-                etpt.MAX_RTO,
-                conn.rto * 2
-            )
+            conn.rto = min(etpt.MAX_RTO, conn.rto * 2)
 
-        raise TransportError(
-            "receiver did not acknowledge SYN"
-        )
+        raise TransportError("receiver did not acknowledge SYN")
 
     except Exception:
         sock.close()
@@ -309,30 +445,105 @@ def connect(host, port):
 
 
 def send_all(conn, data):
-    """Return once every byte of `data` has been acknowledged."""
-    # TODO
-    raise NotImplementedError
+    """Return once every byte of data has been acknowledged."""
+
+    if conn.closed:
+        raise TransportError("connection is closed")
+
+    offset = 0
+
+    while offset < len(data) or conn.unacked:
+
+        # Fill the sending window.
+        while (
+            offset < len(data)
+            and len(conn.unacked) < conn.window
+        ):
+            payload = data[offset:offset + etpt.MAX_PAYLOAD]
+
+            _queue_segment(conn, etpt.ACK, payload)
+
+            offset += len(payload)
+
+        # Process incoming ACKs or retransmission timers.
+        if conn.unacked:
+            _process_event(conn)
 
 
 def recv_exact(conn, n):
-    """Return exactly n bytes. Raise ConnectionClosed(clean=...) if the peer's
-    FIN arrives first."""
-    # TODO
-    raise NotImplementedError
+    """Return exactly n bytes from the receive stream."""
+
+    if n < 0:
+        raise ValueError("negative receive length")
+
+    if n == 0:
+        return b""
+
+    while len(conn.recv_buffer) < n:
+
+        # The peer closed before enough bytes arrived.
+        if conn.peer_fin:
+            clean = len(conn.recv_buffer) == 0
+
+            conn.recv_buffer.clear()
+
+            raise ConnectionClosed(clean=clean)
+
+        # Receive and process another segment.
+        _process_event(conn)
+
+    # Extract exactly the requested number of bytes.
+    result = bytes(conn.recv_buffer[:n])
+
+    # Preserve any remaining bytes for future calls.
+    del conn.recv_buffer[:n]
+
+    return result
 
 
 def close(conn):
-    """Send FIN until it is acknowledged, wait for the peer's FIN, linger, release."""
-    # TODO
-    raise NotImplementedError
+    """Reliably close the ETP-T connection."""
 
+    if conn.closed:
+        return
+
+    try:
+        # Finish acknowledging any outstanding data.
+        while conn.unacked:
+            _process_event(conn)
+
+        # Send our FIN.
+        _queue_segment(conn, etpt.FIN | etpt.ACK)
+
+        # Wait until our FIN has been acknowledged.
+        while not conn.fin_acked:
+            _process_event(conn)
+
+        # Wait for the peer's FIN.
+        deadline = (time.monotonic() + etpt.PEER_FIN_WAIT)
+
+        while not conn.peer_fin:
+            if time.monotonic() >= deadline:
+                raise TransportError("timed out waiting for peer FIN")
+
+            _process_event(conn, deadline)
+
+        # Linger to acknowledge retransmitted FINs.
+        linger_deadline = (time.monotonic() + etpt.LINGER)
+
+        while time.monotonic() < linger_deadline:
+            _receive_one(conn, linger_deadline)
+
+    finally:
+        conn.closed = True
+        conn.sock.close()
 
 def stats(conn):
     result = conn.counters.copy()
 
     result["srtt_ms"] = (
         conn.srtt * 1000
-        if conn.srtt is not done
+        if conn.srtt is not None
         else 0
         )
 

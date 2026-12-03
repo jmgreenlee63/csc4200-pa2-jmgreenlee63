@@ -88,9 +88,7 @@ def decode(datagram):
         raise Invalid("checksum")
 
     # Extract the header parts
-    version, flags, reserved, seq, ack, length, check = (
-        HEADER.unpack(datagram[:HEADER_SIZE])
-    )
+    version, flags, reserved, seq, ack, length, check = (HEADER.unpack(datagram[:HEADER_SIZE]))
 
     # Extract the payload
     payload = datagram[HEADER_SIZE:]

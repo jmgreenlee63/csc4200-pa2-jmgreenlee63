@@ -1,0 +1,2 @@
+etpt-send text eol=lf
+etpt-recv text eol=lf

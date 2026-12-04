@@ -6,7 +6,7 @@ _The segment codec is in the etpt.py, and the transport is in transport_etpt.py,
 
 ## 2. Segments and the checksum
 
-_In etpt.py, encode() creates a 16 byte header (VERSION, flags, etc) and it checks for the payload being too big, sets the checksum to 0, then calculates the checksum, and remakes the original into a header with the calculated checksum. Everytime a segment is received it recalculates the checksum. Specification §6.1 happens in decode() in etpt.py. It validates if the datagram is 16 bytes, if the checksum = 0, version is 1, reserved = 0, there are no unsupported flag bits, if the payload length is too big, and finally with the length of the header is longer than the payload. I mostly checked the checksum through the unit tests in etpt_selfcheck.py (specifically R03 and R07), Claude also assisted with some checksum verification.
+_In etpt.py, encode() creates a 16 byte header (VERSION, flags, etc) and it checks for the payload being too big, sets the checksum to 0, then calculates the checksum, and remakes the original into a header with the calculated checksum. Everytime a segment is received it recalculates the checksum. Specification §6.1 happens in decode() in etpt.py. It validates if the datagram is 16 bytes, if the checksum = 0, version is 1, reserved = 0, there are no unsupported flag bits, if the payload length is too big, and finally with the length of the header is longer than the payload. I mostly checked the checksum through the unit tests in etpt_selfcheck.py (specifically R03 and R07), Claude also assisted with some checksum verification._
 
 ## 3. The sender: window, timer, Go-Back-N
 
@@ -26,8 +26,8 @@ _In listen() it creates a UDP socket, the accept() waits for a valid SYN while c
 
 ## 7. Toward the project
 
-_The Connection class and event handler are both bidirectional. We would still have to change and test if the error handling will be compatible, whether the server can handle simultaneous clients, or whether HELLO, LIST, GET, PUT, and BYE from PA1 would work with what we have in PA2. PA1 relys on TCP for sequence numbers, acknowledgements, and duplicates but UDP you have to do all of that work manually. _
+_The Connection class and event handler are both bidirectional. We would still have to change and test if the error handling will be compatible, whether the server can handle simultaneous clients, or whether HELLO, LIST, GET, PUT, and BYE from PA1 would work with what we have in PA2. PA1 relys on TCP for sequence numbers, acknowledgements, and duplicates but UDP you have to do all of that work manually._
 
 ## 8. Testing
 
-_For the README.md we had to run a 64 KiB file with a window size of 16 (results are there) through the relay to test the window size, rto, latency, etc affects the performance.  _
+_For the README.md we had to run a 64 KiB file with a window size of 16 (results are there) through the relay to test the window size, rto, latency, etc affects the performance._

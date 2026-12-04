@@ -2,7 +2,7 @@
 
 **Team:** _each member's full name, GitHub username and course (CSC 4200 or 5200), one per line; a student working alone lists one_
 **Language:** _Python_
-**Our profile:** _one-way delay ___ ms, bottleneck ___ kbit/s — the repository owner's (from `etpt_relay.py --show-profile OWNER`)_
+**Our profile:** _one-way delay 15 ms, bottleneck rate 6000 kbit/s, queue 100 datagrams, seed 3003191491_
 **Submitted commit:** _the SHA you paste into Canvas_
 
 ## Build and run

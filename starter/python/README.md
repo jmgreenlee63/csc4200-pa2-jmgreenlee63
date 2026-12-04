@@ -1,7 +1,7 @@
 # PA2 — ETP-T: a Reliable Transport over UDP
 
 **Team:** _each member's full name, GitHub username and course (CSC 4200 or 5200), one per line; a student working alone lists one_
-**Language:** _C or Python_
+**Language:** _Python_
 **Our profile:** _one-way delay ___ ms, bottleneck ___ kbit/s — the repository owner's (from `etpt_relay.py --show-profile OWNER`)_
 **Submitted commit:** _the SHA you paste into Canvas_
 
@@ -15,8 +15,9 @@ python3 ~/csc4200-course/project/pa2/etpt_relay.py --listen 7000 \
 ./etpt-send --host 127.0.0.1 --port 7000 --file scratch/small.bin --window 16   # terminal 3
 ```
 
-_Replace this with anything else a grader needs: dependencies you installed, the
-Python or gcc version you used, how to run your own tests._
+## Results from Build and Run
+
+ETPT-SEND bytes=65536 seconds=0.2713 goodput_kbps=1932.5 window=16 segments_sent=68 retransmissions=0 timeouts=0 rtt_samples=67 srtt_ms=54.54486400596631 rto_ms=100.0 checksum_failures=0
 
 ## What works and what does not
 
@@ -72,6 +73,8 @@ member must still be able to explain every part._
 
 Alec Szczechowicz: Fixed (what the etpt.py bug was) in etpt.py and (what was fixed) in transport_etpt.py. Ran the self-check (Execution 30/30, Build and repository 10/10). Ran the full measurement sweep for our profile. Recorded and decoded the loopback capture, including verifying the first data segment's checksum by hand. Wrote the analysis in evidence/ANALYSIS.md. Also fixed the Windows line endings on the launchers so they run on Linux.
 
+John Greenlee: Did most of the coding for etpt.py and transport_etpt.py, and got the code to the position where it passed each unit test. 
+
 ## Files
 
 | File | What it is |
@@ -97,4 +100,4 @@ disclosed in full in `AI_USE.md`. The capture and measurements in `evidence/` co
 from our own programs, run by us. _Every member signs on a line of their own;
 add a line for each member._
 
-**Signed:** _full name_  **Date:** _date_
+**Signed:** _John Greenlee and _  **Date:** _12/4/2026_

@@ -21,6 +21,10 @@ answer only if it is true._
 > The author acknowledges the utilization of _[CluadeAI]_, a language model
 > developed by _[Anthropic]_, in the preparation of this assignment. _[ClaudeAI]_
 
+ChatGPT assisted with:
+Formatting
+Bug catches
+
 Claude assisted with:
 Anylsis Numbers
 Capture steps
@@ -42,6 +46,7 @@ whole conversations, but keep them in case you are asked._
 2. Capture setup and troubleshooting with WSL.
 3. Q1 header decoding and checksum verification.
 4. Feedback on everything I typed and correcting spelling and grammer errors in the README portion.
+5. ChatGPT helped with formatting in transport_etpt.py, and some bug catches, since python formatting confuses me sometimes.
 
 ## 4. Where AI-produced material remains
 
@@ -49,6 +54,7 @@ _List each file and function (or document section) that still contains code or
 text an AI tool generated, even after you edited it. If none, say none._
 1. evidence/pa2-capture.pcap: the packet came from our program, but claude wrote the script that ran tem and I kept this script outside of the repo.
 2. evidence/ANALYSIS.md: Claude generated some of the numbers to test abd also Q1-Q5 I wrote answers in my own words and had claude check against each number against the CSV myself. AI explained the analysis and I wrote my take away from it. 
+3. transport_etpt.py: ChatGPT helped format some of the functions, but I wrote them.
 
 ## 5. One thing the AI got wrong — or how you checked it
 

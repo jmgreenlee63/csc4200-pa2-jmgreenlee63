@@ -53,7 +53,7 @@ whole conversations, but keep them in case you are asked._
 _List each file and function (or document section) that still contains code or
 text an AI tool generated, even after you edited it. If none, say none._
 1. evidence/pa2-capture.pcap: the packet came from our program, but claude wrote the script that ran tem and I kept this script outside of the repo.
-2. evidence/ANALYSIS.md: Claude generated some of the numbers to test abd also Q1-Q5 I wrote answers in my own words and had claude check against each number against the CSV myself. AI explained the analysis and I wrote my take away from it. 
+2. evidence/ANALYSIS.md: Claude generated some of the numbers to test abd also Q1-Q5 I wrote answers in my own words and had claude check against each number against the CSV myself. AI explained the analysis and I wrote my take away from it. As well as helped me format data from my measurements.
 3. transport_etpt.py: ChatGPT helped format some of the functions, but I wrote them.
 
 ## 5. One thing the AI got wrong — or how you checked it

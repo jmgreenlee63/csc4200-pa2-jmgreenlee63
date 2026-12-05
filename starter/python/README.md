@@ -101,3 +101,4 @@ from our own programs, run by us. _Every member signs on a line of their own;
 add a line for each member._
 
 **Signed:** _John Greenlee and _  **Date:** _12/4/2026_
+**Signed:** _Alec Szczechowicz and _  **Date:** _12/4/2026_
